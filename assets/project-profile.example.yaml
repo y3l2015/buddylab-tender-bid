@@ -1,0 +1,69 @@
+# project-profile.yaml —— 项目配置中心样例
+# ⭐ 唯一项目变量入口。任何脚本/对话只读它；写死公司信息/版心/日期都是 bug。
+# 使用：复制到项目根目录后按实际值填写。
+
+project:
+  name: 项目名称
+  code: 政府采购编号
+  agent_code: 采购代理编号
+  package: 采购包号（如无填 1）
+  bid_deadline: 2026-11-17T09:00:00   # 投标截止/开标时间
+  selfcheck_deadline: 2026-10-30      # 符合性自检硬节点
+  max_price: 0.00                     # 最高限价（不得超）
+  abnormal_low_line: 0.65             # 异常低价审查比例（常见 0.65）
+
+bidder:                               # ⚠️ 敏感数据只存项目目录，不得进 skill 本体
+  name: 投标人全称
+  credit_code: 统一社会信用代码
+  address: 注册地址（与执照逐字一致）
+  legal_person: 法定代表人
+  legal_person_id: 法人身份证号
+  contact: 联系电话
+  email: 邮箱
+  bank: 开户行
+  bank_account: 账号
+  scale: 微型                          # 企业规模（影响价格扣除声明）
+
+documents:
+  tender_source: 正本 docx 路径        # 必须正本，非 PDF 提取稿
+  templates_dir: 附件模板目录
+  volumes:                            # 册别 → 目录 → 类型
+    - dir: 20_第一册_资格文件
+      kind: qualification
+    - dir: 21_第二册_商务文件
+      kind: commercial
+    - dir: 22_第三册_技术文件
+      kind: technical
+    - dir: 23_第四册_报价文件
+      kind: pricing
+
+submission:                           # v2.7：提交模式，阶段 2 由用户回签选定，不凭经验猜
+  mode: single_volume                 # single_volume=整本一份 | separate_files=按第七章单元分份
+  # 判定依据：第七章「投标文件组成」＋前附表份数/电子文件要求——先出《上传单元判定表》再选
+  units: []                           # separate_files 时逐条列第七章上传单元（原文名目），不写我方册别
+  # ⛔ 模式回签后框架一次成型；禁止先整本生成再拆分、或先分份再合并
+
+layout:                               # 排版参数（跨项目会变，必须可配）
+  paper: A4                           # ⚠️ python-docx 默认 Letter，必须显式设
+  margin_cm: {top: 2.54, bottom: 2.54, left: 3.17, right: 3.17}
+  page_width_twips: 11906             # A4
+  page_height_twips: 16838
+  content_width_twips: 8312           # 版心宽＝表格宽度上限
+  title:   {font: 黑体, size_cn: 二号, align: center, line_pt: 36, line_rule: exact}
+  body:    {font: 仿宋, size_cn: 三号, indent_chars: 2, after: 0.5, line_pt: 20, line_rule: exact}
+  table:   {font: 宋体, size_cn: 小四, bold: false, v_align: center}
+  western_font: Times New Roman
+  color: "000000"
+  page_number: false
+  print: {duplex: true, binding: left}
+
+signoff:                              # 落款——措辞必须扫当次官方模板得到，此处只记裁定结果
+  auto_scan: true                     # 先扫描模板抽出措辞族，再落笔
+  date: 2026年11月17日                 # 统一填投标截止/开标日
+  merged_doc_max_signoff: 2           # 合并稿落款数上限（封面＋文末），裁定量
+
+rules:                                # 铁律开关（默认全开）
+  protect_underline: true
+  content_baseline: true
+  forbid_internal_wording: true
+  require_source_citation: true       # 不推测：每句话能指回原文

@@ -1,0 +1,29 @@
+# macOS / 编辑器
+.DS_Store
+__MACOSX/
+*.swp
+*~
+.idea/
+.vscode/
+
+# 隐藏文件与临时残留（rsync 中断留下的 .SKILL.md.XXXXXX 等）
+.*
+!.gitignore
+!.github/
+
+# 项目真实变量 —— 绝不入库
+# 含项目编号、限价、开标时间、投标主体资料等，每个项目运行时生成
+assets/project-profile.yaml
+project-profile.yaml
+
+# 项目产物：标书正文、上传包、归档包（不是源码）
+*.docx
+*.doc
+*.pdf
+*.xlsx
+*.xls
+*.zip
+*.tmp
+output/
+_tmp/
+dist/
