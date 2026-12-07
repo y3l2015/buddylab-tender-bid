@@ -27,3 +27,12 @@ project-profile.yaml
 output/
 _tmp/
 dist/
+
+# Python 缓存与测试临时目录
+__pycache__/
+*.pyc
+scripts/t_*/
+
+# eval 运行产物与 golden 基线本体（不入库；哈希入 eval/golden-manifest.json，生成器是唯一正本）
+eval/golden/
+eval/outputs/

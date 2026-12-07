@@ -1,0 +1,31 @@
+# skill-ci —— 技能仓库回归 + 脱敏审计（v4.0.4）
+# 推送到 GitHub 后自动生效：每次 push / PR 跑工具链测试与敏感数据审计。
+name: skill-ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 回归测试（bidstate / verify / audit）
+        working-directory: scripts
+        run: |
+          python test_bidstate.py
+          python test_verify.py
+          python test_audit_sensitive.py
+      - name: 语法检查
+        working-directory: scripts
+        run: python -m py_compile bidstate.py docx_ops.py verify.py envcheck.py bootstrap.py docx_render.py audit_sensitive.py
+      - name: 脱敏审计（仓库本体）
+        run: python scripts/audit_sensitive.py --json
+      - name: 渲染器依赖安装自检（docx_render 冒烟）
+        run: |
+          pip install -r assets/requirements.lock
+          python -c "import docx, pymupdf, yaml; print('T1/T2 deps ok')"
