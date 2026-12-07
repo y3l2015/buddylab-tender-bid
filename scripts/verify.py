@@ -31,10 +31,10 @@ verify —— 标书 docx 通用复验（零依赖，v0.1）
 | trpr        | w:trPr 子元素顺序 / 表头行重复 | #2 #3 |
 
 用法：
-    python tools/verify.py --root .
-    python tools/verify.py --root . --json
-    python tools/verify.py --root . --only a4,underline
-    python tools/verify.py --root . --strict      # 白名单项也计为失败
+    python scripts/verify.py --root .
+    python scripts/verify.py --root . --json
+    python scripts/verify.py --root . --only a4,underline
+    python scripts/verify.py --root . --strict      # 白名单项也计为失败
 
 退出码：0 全部通过 / 2 有致命项 / 3 参数错误
 """
@@ -71,8 +71,10 @@ PLACEHOLDER_RE = re.compile(r"[【\[［]\s*待填")
 MD_RESIDUE_RE = re.compile(r"\*\*|^#{1,6}\s|`{1,3}[^`]")
 ASCII_ART_RE = re.compile(r"[│─┌┐└┘├┤┬┴┼╔╗╚╝║═]{3,}")
 
+# 注意：不要把 90_工作稿 整目录跳过——上传包/最终成果常放在它下面，
+# 整目录跳过会造成「0 份扫描→假通过」。是否验件由下面的 delivery_only 判定。
 SKIP_DIR_PARTS = {".state", ".git", ".workbuddy", "node_modules", "__pycache__",
-                  "assets", "00_存档", "备份", "90_工作稿"}
+                  "assets", "存档", "备份"}
 SKIP_NAME_CONTAINS = ("example", "_回溯", "改前", "改后")
 # W1_/W2_ 是项目约定的内部工作文档（分镜脚本、厂家交办单），不随标书提交，
 # 里面出现「招标文件未要求提供」这类话是正常的内部说明，不能按交付件判红。
@@ -93,9 +95,11 @@ def should_skip(p: Path, root: Path) -> bool:
     return any(k in low for k in SKIP_NAME_CONTAINS)
 
 
-# 只验交付件：四册 / 最终成果 / 上传包 / output。
+# 只验交付件：四册 / 最终成果 / 上传包 / 成品 / 交付 / output / upload。
 # 根目录的说明类 docx（需求清单、澄清函草案）不受交付标准约束，不该被拉红。
-DELIVERY_DIR_RE = re.compile(r"(册|最终成果|上传|上传包|output)")
+# 修 F2（v4.0.2，补成品/交付）+ Windows 实测（v4.0.3，补 upload：英文目录名同样假通过）。
+# 教训：目录名匹配本身脆弱——任何新目录命名都要先过本正则，别让「扫描 0 份假通过」第三次复发。
+DELIVERY_DIR_RE = re.compile(r"(册|最终成果|上传|上传包|成品|交付|output|upload)")
 
 
 def iter_docx(root: Path, delivery_only=True):
@@ -174,7 +178,9 @@ def check_table_wide(path, doc, extras):
             total = sum(cols)
             if total > content_w:
                 cm = (total - content_w) / TWIPS_PER_CM
-                out.append((path, f"表{ti} 列宽 {total} 超版心 {content_w}（溢出 {cm:.2f}cm）", True))
+                # 容差：<0.1cm 的溢出（如 1 twip 舍入差）不可感知，不算致命（#29 误判代价）
+                if cm > 0.1:
+                    out.append((path, f"表{ti} 列宽 {total} 超版心 {content_w}（溢出 {cm:.2f}cm）", True))
     return out
 
 
@@ -339,6 +345,145 @@ def check_trpr(path, doc, extras):
     return out
 
 
+# ── v4.0.2 排版断言（收编 eval R1–R4）─────────────────────────────────────
+
+def _iter_table_runs(doc):
+    for tbl in doc.iter("{%s}tbl" % W):
+        sizes = []
+        for tc in tbl.iter("{%s}tc" % W):
+            for p in tc.iter("{%s}p" % W):
+                for r in p.findall("w:r", NS):
+                    rt = "".join(t.text or "" for t in r.iter("{%s}t" % W))
+                    if not rt.strip():
+                        continue
+                    rpr = r.find("w:rPr", NS)
+                    sz = None
+                    if rpr is not None:
+                        e = rpr.find("w:sz", NS)
+                        if e is not None:
+                            try:
+                                sz = int(e.get("{%s}val" % W)) / 2
+                            except (TypeError, ValueError):
+                                sz = None
+                    sizes.append(sz)
+        yield tbl, [s for s in sizes if s is not None]
+
+
+def check_table_fonts(path, doc, extras):
+    """R1 表格字号混用：表内主字号占比 <95% → 预览里肉眼可见的大小不一。致命。"""
+    out = []
+    for ti, (tbl, sizes) in enumerate(_iter_table_runs(doc)):
+        if len(sizes) < 4:
+            continue
+        dominant = max(set(sizes), key=sizes.count)
+        ratio = sizes.count(dominant) / len(sizes)
+        if ratio < 0.95:
+            from collections import Counter
+            dist = Counter(sizes).most_common(4)
+            out.append((path, f"表{ti} 字号混用：主字号 {dominant}pt 仅占 {ratio:.0%}，分布 {dist}", True))
+    return out
+
+
+def check_style_residue(path, doc, extras):
+    """R2 模板残留样式名：pStyle 为 Style14/15 或纯数字——跨平台打开易被误挂样式。致命。"""
+    bad = set()
+    for ps in doc.iter("{%s}pStyle" % W):
+        v = ps.get("{%s}val" % W) or ""
+        if re.match(r"^(Style\d+|\d+)$", v):
+            bad.add(v)
+    if bad:
+        out = [(path, f"模板残留样式名：{sorted(bad)[:6]}", True)]
+    else:
+        out = []
+    return out
+
+
+def check_font_missing(path, doc, extras):
+    """R3 字体名缺失：有文字的 run 缺 eastAsia 字体——打开时按宿主默认字体渲染。致命。"""
+    n = 0
+    for p in doc.iter("{%s}p" % W):
+        for r in p.findall("w:r", NS):
+            rt = "".join(t.text or "" for t in r.iter("{%s}t" % W))
+            if not rt.strip():
+                continue
+            rpr = r.find("w:rPr", NS)
+            if rpr is None:
+                n += 1
+                continue
+            rf = rpr.find("w:rFonts", NS)
+            if rf is None or not rf.get("{%s}eastAsia" % W):
+                n += 1
+    return [(path, f"{n} 个 run 缺 eastAsia 字体（宿主默认字体渲染，跨平台易漂移）", True)] if n else []
+
+
+def check_signoff_mixed(path, doc, extras):
+    """R4 落款对齐混用：文末 5 个非空段同时出现右对齐+居中。提醒级（模板原生居中也常见）。"""
+    body = []
+    for p in doc.iter("{%s}p" % W):
+        t = "".join(x.text or "" for x in p.iter("{%s}t" % W))
+        if not t.strip():
+            continue
+        jc = None
+        pPr = p.find("w:pPr", NS)
+        if pPr is not None:
+            e = pPr.find("w:jc", NS)
+            if e is not None:
+                jc = e.get("{%s}val" % W)
+        body.append(jc)
+    tail = {a for a in body[-5:] if a}
+    if {"right", "center"}.issubset(tail):
+        return [(path, "落款对齐混用：文末 5 段内同时出现右对齐与居中（排版规范：落款右对齐顶格）", False)]
+    return []
+
+
+# ── F3 报价一致性（大小写一致、无重复单位）────────────────────────────────
+
+CN_DIGITS = {"零": 0, "壹": 1, "贰": 2, "叁": 3, "肆": 4, "伍": 5, "陆": 6, "柒": 7, "捌": 8, "玖": 9}
+CN_UNITS = {"拾": 10, "佰": 100, "仟": 1000}
+CN_BIG = {"万": 10000, "亿": 100000000}
+
+
+def cn2num(s):
+    """中文大写金额 → int。不支持则返回 None（如非法字符、错序）。"""
+    total = seg = num = 0
+    for ch in s:
+        if ch in CN_DIGITS:
+            num = CN_DIGITS[ch]
+        elif ch in CN_UNITS:
+            seg += (num or 1) * CN_UNITS[ch]
+            num = 0
+        elif ch in CN_BIG:
+            seg = (seg + num) * CN_BIG[ch]
+            total += seg
+            seg = num = 0
+        else:
+            return None
+    return total + seg + num
+
+
+def check_price_consistent(path, doc, extras):
+    """F3 报价三一致（大写↔小写数字、单位不重复）。只检有大小写成对出现的文件。"""
+    blob = "\n".join(_paras(doc))
+    out = []
+    # 重复单位（golden 实测：「玖拾陆万捌仟元整元整」）
+    if re.search(r"元整\s*元整|整\s*整元", blob):
+        out.append((path, "大写金额单位重复（如「元整元整」）", True))
+    # 成对检查：同一自然段内 大写…元整 与 ¥数字
+    for para in blob.splitlines():
+        caps = re.findall(r"[零壹贰叁肆伍陆柒捌玖拾佰仟万亿]+元整", para)
+        smalls = re.findall(r"[¥￥]\s*([\d,]+(?:\.\d+)?)\s*元", para)
+        for cap in caps:
+            n = cn2num(cap.replace("元整", ""))
+            if n is None:
+                out.append((path, f"大写金额无法解析：{cap!r}", True))
+                continue
+            for s in smalls:
+                sn = float(s.replace(",", ""))
+                if abs(n - sn) > 0.01:
+                    out.append((path, f"报价大小写不一致：{cap}（{n}）vs ¥{s}（{sn:g}）", True))
+    return out
+
+
 CHECKS = {
     "a4": check_a4,
     "table_wide": check_table_wide,
@@ -350,6 +495,11 @@ CHECKS = {
     "ascii_art": check_ascii_art,
     "img": check_images,
     "trpr": check_trpr,
+    "table_fonts": check_table_fonts,
+    "style_residue": check_style_residue,
+    "font_missing": check_font_missing,
+    "signoff_mixed": check_signoff_mixed,
+    "price": check_price_consistent,
 }
 
 

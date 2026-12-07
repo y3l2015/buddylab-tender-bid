@@ -29,10 +29,12 @@ buddylab-tender-bid 状态机与阶段闸门（v0.1）
 
 import argparse
 import csv
+import html
 import json
 import os
 import re
 import sys
+import time
 import zipfile
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -66,7 +68,7 @@ DEFAULT_ARTIFACTS = {
 
 # 「交付件」路径特征。占位清零只对交付件有意义——说明文档里写「缺失时我留【待填】占位」
 # 是文档在说明自己的规则，不是漏填（工学院项目就踩过这一条）。
-DELIVERY_DIR_RE = re.compile(r"(册|最终成果|上传|上传包|output)")
+DELIVERY_DIR_RE = re.compile(r"(册|最终成果|上传|上传包|成品|交付|output)")
 
 EXCLUDE_DIRS = {
     ".state", ".git", ".workbuddy", "node_modules", "__pycache__",
@@ -127,6 +129,85 @@ def atomic_write_json(path: Path, data):
     os.replace(tmp, path)
 
 
+# ── 状态文件锁（v4.0.1：多 agent 并行场景的写互斥）────────────────────────
+_LOCK_DEPTH = 0          # 进程内重入计数
+_LOCK_PATH = None
+_LOCK_STALE_SEC = 60     # 超过视为残留锁，允许接管
+
+
+def _read_lock_owner(lock_path: Path):
+    try:
+        return lock_path.read_text(encoding="utf-8").strip().split()[0]
+    except OSError:
+        return None
+
+
+def _acquire_lock(lock_path: Path, timeout: float):
+    deadline = time.time() + timeout
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f"{os.getpid()} {now_iso()}".encode("utf-8"))
+            os.close(fd)
+            return
+        except FileExistsError:
+            owner = _read_lock_owner(lock_path)
+            if owner == str(os.getpid()):
+                return  # 本进程已持有 → 重入，不释放权
+            try:
+                stale = time.time() - lock_path.stat().st_mtime > _LOCK_STALE_SEC
+            except OSError:
+                stale = True
+            if stale:
+                try:
+                    lock_path.unlink()
+                except OSError:
+                    pass
+                continue
+            if time.time() > deadline:
+                raise SystemExit(
+                    f"[E_LOCK] 状态文件被其他进程锁定（owner pid={owner or '?'}，"
+                    f"锁：{lock_path}）。\n  请确认没有另一个会话正在操作本项目；"
+                    f"确认是残留锁可手动删除该文件后重试。")
+            time.sleep(0.2)
+
+
+def _release_lock(lock_path: Path):
+    try:
+        if _read_lock_owner(lock_path) == str(os.getpid()):
+            lock_path.unlink()
+    except OSError:
+        pass
+
+
+class state_lock:
+    """上下文管理器：锁 <root>/.state/bid-state.lock。进程内可重入。"""
+
+    def __init__(self, root: Path, timeout: float = None):
+        self.root = root
+        self.timeout = (timeout if timeout is not None
+                        else float(os.environ.get("BIDSTATE_LOCK_TIMEOUT", "15")))
+
+    def __enter__(self):
+        global _LOCK_DEPTH, _LOCK_PATH
+        if _LOCK_DEPTH == 0:
+            sp = state_path(self.root)
+            lock_path = sp.parent / "bid-state.lock"
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            _acquire_lock(lock_path, self.timeout)
+            _LOCK_PATH = lock_path
+        _LOCK_DEPTH += 1
+        return self
+
+    def __exit__(self, *exc):
+        global _LOCK_DEPTH, _LOCK_PATH
+        _LOCK_DEPTH -= 1
+        if _LOCK_DEPTH == 0:
+            _release_lock(_LOCK_PATH)
+            _LOCK_PATH = None
+        return False
+
+
 def load_state(root: Path):
     p = state_path(root)
     if not p.exists():
@@ -139,10 +220,24 @@ def load_state(root: Path):
 
 def save_state(root: Path, st):
     st["updatedAt"] = now_iso()
-    atomic_write_json(state_path(root), st)
+    with state_lock(root):          # 写互斥；若外层已持锁则重入，由外层统一释放
+        atomic_write_json(state_path(root), st)
+
+
+def docx_text(path: Path) -> str:
+    """零依赖抽取 docx 正文文字（去标签，够做存在性判断与关键词扫描）。"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("word/document.xml")
+    except (KeyError, zipfile.BadZipFile, OSError):
+        return ""
+    txt = re.sub(rb"<[^>]+>", b" ", xml).decode("utf-8", "ignore")
+    return html.unescape(txt)
 
 
 def read_text_any(path: Path):
+    if path.suffix.lower() == ".docx":
+        return docx_text(path)
     for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
         try:
             return path.read_text(encoding=enc)
@@ -213,10 +308,16 @@ class Index:
             out.append(p)
         return out
 
-    def text_report(self, kw):
+    def text_report(self, kw, allow_docx=False):
+        """按关键词找文本型报告。docx 默认不参与（表格类结论需 md/csv 解析），
+        仅"存在即可"的闸门可 allow_docx=True。"""
         for p in self.by_keyword(kw):
             if p.suffix.lower() in (".md", ".txt", ".csv"):
                 return p
+        if allow_docx:
+            for p in self.by_keyword(kw):
+                if p.suffix.lower() == ".docx":
+                    return p
         return None
 
 
@@ -374,7 +475,7 @@ def check_gate(target: int, root: Path, idx: Index, st: dict):
                     detail=f"未回签 {info['allEmpty']}/{info['total']} 行")
 
     elif target == 3:  # 阶段 2 出口：需求确认单 + 提交模式回签
-        doc = idx.text_report("需求确认单")
+        doc = idx.text_report("需求确认单", allow_docx=True)
         add("《需求确认单》存在", bool(doc), detail=str(doc.relative_to(root)) if doc else "未找到")
         mode = facts.get("submission.mode")
         if mode:
@@ -387,7 +488,7 @@ def check_gate(target: int, root: Path, idx: Index, st: dict):
                 '--by "华哥" --evidence "需求确认单 第2节"')
 
     elif target == 4:  # 阶段 3 出口：澄清清单，或明确"无疑问"
-        doc = idx.text_report("疑问澄清")
+        doc = idx.text_report("疑问澄清", allow_docx=True)
         none_flag = facts.get("clarify.none")
         ok = bool(doc) or bool(none_flag and none_flag.get("value"))
         add("澄清环节已闭环", ok,
@@ -398,7 +499,7 @@ def check_gate(target: int, root: Path, idx: Index, st: dict):
         frames = [p for p in idx.docx() if ("框架" in p.name or "空白" in p.name)]
         add("空白框架文件已生成", bool(frames),
             detail=f"{len(frames)} 份：" + "、".join(p.name for p in frames[:3]) if frames else "未找到含「框架/空白」的 docx")
-        rep = idx.text_report("双基线")
+        rep = idx.text_report("双基线", allow_docx=True)
         add("《双基线复验报告》存在", bool(rep), detail=str(rep.relative_to(root)) if rep else "未找到")
         if rep:
             add("双基线报告无失败标记", not report_has_failure(rep), blocking=False,
@@ -441,7 +542,7 @@ def check_gate(target: int, root: Path, idx: Index, st: dict):
     elif target == 7:  # 阶段 6 出口：版式复核
         rep = None
         for kw in DEFAULT_ARTIFACTS.get(6, []):   # 用同一份别名表，避免两处各写一套
-            rep = idx.text_report(kw)
+            rep = idx.text_report(kw, allow_docx=True)
             if rep:
                 break
         add("《版式符合性复核报告》存在", bool(rep), detail=str(rep.relative_to(root)) if rep else "未找到")
@@ -466,13 +567,13 @@ def check_gate(target: int, root: Path, idx: Index, st: dict):
                     detail += "；总结论未勾选"
                 add("自检结论全绿", t["fail"] == 0 and t["empty"] == 0 and t["pending"] == 0
                     and t["pass"] > 0 and not sc["verdictUnset"], detail=detail,
-                    fix="逐行填「√/×/△」，空白行不算通过；第七节勾选总结论后重跑")
+                    fix="逐行填「√/×/△」（表格须为 md/csv，docx 表格无法逐行解析）；第七节勾选总结论后重跑")
 
     return checks
 
 
 # ── 命令实现 ──────────────────────────────────────────────────────────────
-def cmd_init(args, root):
+def _cmd_init(args, root):
     p = state_path(root)
     if p.exists() and not args.force:
         raise SystemExit(f"[E_EXISTS] 已有状态文件：{p}\n  加 --force 才覆盖。")
@@ -481,6 +582,7 @@ def cmd_init(args, root):
         "schema": SCHEMA,
         "createdAt": now_iso(),
         "updatedAt": now_iso(),
+        "skill": {"version": skill_version() or "unknown"},
         "project": {"name": args.name or "", "code": args.code or "",
                     **({"deadline": {"date": args.deadline, "by": args.by or "init",
                                      "at": now_iso(), "basis": "", "previous": None}}
@@ -505,20 +607,20 @@ def cmd_init(args, root):
             (root / d).mkdir(parents=True, exist_ok=True)
         print(f"✅ 已建目录：{'、'.join(dirs)}")
 
-        # SKILL.md 与 references 里的命令都写作 `python tools/xxx.py`。
-        # 项目里没有 tools/ 就会扑空，所以建一个指向 skill 工具目录的软链，
+        # SKILL.md 与 references 里的命令都写作 `python scripts/xxx.py`。
+        # 项目里没有 scripts/ 就会扑空，所以建一个指向 skill 工具目录的软链，
         # 既让命令可用，又随 skill 更新自动同步（不复制、不产生版本漂移）。
         skill_tools = Path(__file__).resolve().parent
-        proj_tools = root / "tools"
+        proj_tools = root / "scripts"
         if (skill_tools / "bidstate.py").exists() and skill_tools != root:
             if proj_tools.exists() or proj_tools.is_symlink():
-                print(f"ℹ️  tools/ 已存在，跳过链接")
+                print(f"ℹ️  scripts/ 已存在，跳过链接")
             else:
                 try:
                     proj_tools.symlink_to(skill_tools, target_is_directory=True)
-                    print(f"✅ 已链接 tools/ → {skill_tools}（随 skill 更新）")
+                    print(f"✅ 已链接 scripts/ → {skill_tools}（随 skill 更新）")
                 except OSError as e:
-                    print(f"⚠️  tools 软链失败（{e}）。手动执行：")
+                    print(f"⚠️  scripts 软链失败（{e}）。手动执行：")
                     print(f"    ln -s {skill_tools} {proj_tools}")
 
     print(f"✅ 已初始化：{p}")
@@ -543,6 +645,10 @@ def cmd_status(args, root):
     if dl_text:
         out.append(dl_text)
     out.append(f"当前阶段：{stage}/8 {meta['name']}    本阶段应产出：{meta['out']}")
+    ver = st.get("skill", {}).get("version", "?")
+    ver_note = ("（项目锁定，升级技能不影响本项目）" if ver != "?"
+                else "（旧状态未记录版本，不确定时先按当前 SKILL.md 版本核对）")
+    out.append(f"技能版本：v{ver}{ver_note}")
     entered = [h for h in st["history"] if h["stage"] == stage]
     if entered:
         h = entered[-1]
@@ -622,7 +728,7 @@ def cmd_check(args, root):
     sys.exit(0 if not blocking else 2)
 
 
-def cmd_advance(args, root):
+def _cmd_advance(args, root):
     st = load_state(root)
     if not st:
         raise SystemExit("[E_NO_STATE] 先跑：python bidstate.py init")
@@ -683,9 +789,14 @@ def cmd_advance(args, root):
         if blocking:
             bits.append(f"{len(blocking)} 项门禁未过")
         print(f"   ⚠️ 强制前进已留痕：{'；'.join(bits)}。status 会一直显示。")
+    if cur < 7:
+        # 会话分割提示（F1/F9）：脚本级确定性通道，不靠模型记忆（Kimi K3 实证「铁律一句话」不触发）。
+        # 阶段 7→8 例外不提示（复验与交付衔接紧密，见 references/14 第八节）。
+        print(f"   💡 阶段 {cur} 已完成：建议新开任务会话进入下一阶段。")
+        print("   新会话开场话术：「读《00_项目入口.md》→ python3 scripts/bidstate.py status → 按当前阶段续跑」")
 
 
-def cmd_record(args, root):
+def _cmd_record(args, root):
     st = load_state(root)
     if not st:
         raise SystemExit("[E_NO_STATE] 先跑：python bidstate.py init")
@@ -813,17 +924,17 @@ def cmd_brief(args, root):
     L.append("| `project-profile.yaml` | 项目参数（日期、限价、版式、提交模式） | ✅ 唯一配置源 |")
     L.append("")
 
-    L.append("## 三、常用命令（skill 的 `tools/` 下）")
+    L.append("## 三、常用命令（skill 的 `scripts/` 下）")
     L.append("")
     L.append("```bash")
-    L.append("python tools/bidstate.py status              # 我在哪、下一步要过什么")
-    L.append("python tools/bidstate.py check --to 8        # 只看门禁，不迁移")
-    L.append("python tools/verify.py --root .              # 交付前复验（13 条）")
-    L.append("python tools/docx_ops.py --root . date --old 2026-11-17 --new 2026-12-15   # 改日期")
+    L.append("python scripts/bidstate.py status              # 我在哪、下一步要过什么")
+    L.append("python scripts/bidstate.py check --to 8        # 只看门禁，不迁移")
+    L.append("python scripts/verify.py --root .              # 交付前复验（13 条）")
+    L.append("python scripts/docx_ops.py --root . date --old 2026-11-17 --new 2026-12-15   # 改日期")
     L.append("```")
     L.append("")
-    L.append("> 若项目内没有 `tools/`，用 skill 仓库里的那份："
-             "`python <skill>/tools/bidstate.py --root <项目> status`")
+    L.append("> 若项目内没有 `scripts/`，用 skill 仓库里的那份："
+             "`python <skill>/scripts/bidstate.py --root <项目> status`")
     L.append("")
 
     L.append("## 四、开始干活前先记住四条")
@@ -909,7 +1020,7 @@ def cmd_deadline(args, root):
         print("   ⚠️ 未填 --basis。改期必须有依据，否则下次续跑会被问同一句话。")
 
 
-def cmd_revert(args, root):
+def _cmd_revert(args, root):
     st = load_state(root)
     if not st:
         raise SystemExit("[E_NO_STATE]")
@@ -937,7 +1048,7 @@ def cmd_revert(args, root):
         print(f"   ⚠️ 以下裁定已标为 stale，需重新确认：{', '.join(invalidated)}")
 
 
-def cmd_doctor(args, root):
+def _cmd_doctor(args, root):
     st = load_state(root)
     if not st:
         print("[E_NO_STATE] 没有状态文件。")
@@ -986,6 +1097,37 @@ def cmd_doctor(args, root):
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────
+def skill_version():
+    """从 SKILL.md frontmatter 读版本号（项目技能版本锁定的依据）。"""
+    p = Path(__file__).resolve().parent.parent / "SKILL.md"
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.match(r"^---\n(.*?)\n---", text, re.S)
+    if not m:
+        return None
+    for line in m.group(1).splitlines():
+        if line.startswith("version:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def _lockwrap(fn):
+    """写命令统一加状态锁：load→变更→save 全程互斥（多 agent 并行场景）。"""
+    def wrapped(args, root):
+        with state_lock(root):
+            return fn(args, root)
+    return wrapped
+
+
+cmd_init = _lockwrap(_cmd_init)
+cmd_advance = _lockwrap(_cmd_advance)
+cmd_record = _lockwrap(_cmd_record)
+cmd_revert = _lockwrap(_cmd_revert)
+cmd_doctor = _lockwrap(_cmd_doctor)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="bidstate", description="标书编制状态机与阶段闸门")
     ap.add_argument("--root", default=".", help="项目根目录（默认当前目录）")

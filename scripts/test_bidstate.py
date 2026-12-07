@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """bidstate.py 回归测试：驱动 CLI，断言关键行为。不依赖 pytest。"""
-import csv, io, json, shutil, subprocess, sys, zipfile
+import csv, io, json, os, shutil, subprocess, sys, time, zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,6 +42,7 @@ def clear_placeholders():
 
 
 def main():
+    os.environ["BIDSTATE_LOCK_TIMEOUT"] = "1"  # 测试里锁等待最多 1 秒
     STATE = ROOT / ".state" / "bid-state.json"
     if ROOT.exists():
         shutil.rmtree(ROOT)
@@ -63,7 +64,9 @@ def main():
     sign_all()
     out = run("check", "--to", "2", expect=0)
     ok("结论：通过" in out, "回签后仍未通过")
-    run("advance", "--to", "2", "--by", "华哥", expect=0)
+    out = run("advance", "--to", "2", "--by", "华哥", expect=0)
+    ok("新开任务会话" in out and "新会话开场话术" in out,
+       "advance 未输出会话分割提示（F1/F9 脚本级通道）")
 
     # 4. 阶段 3 闸门：缺 submission.mode
     out = run("check", "--to", "3", expect=2)
@@ -90,7 +93,8 @@ def main():
 
     # 7. 一路到 8
     run("advance", "--to", "7", expect=0)
-    run("advance", "--to", "8", expect=0)
+    out = run("advance", "--to", "8", expect=0)
+    ok("新开任务会话" not in out, "7→8 例外不应输出会话分割提示")
     st = json.loads(STATE.read_text(encoding="utf-8"))
     ok(st["stage"] == 8, f"最终阶段应为 8，实际 {st['stage']}")
 
@@ -123,6 +127,31 @@ def main():
     out = run("doctor", expect=0)
     ok("状态结构正常" in out, "doctor 未报正常")
 
+    # 16. 技能版本锁定：init 记录 SKILL.md frontmatter 版本
+    st = json.loads(STATE.read_text(encoding="utf-8"))
+    ok(st.get("skill", {}).get("version") == "4.1.1", f"未记录技能版本：{st.get('skill')}")
+
+    # 17. 状态锁：他进程持有（新鲜锁 + 假 pid）→ 写命令 E_LOCK
+    lockp = STATE.parent / "bid-state.lock"
+    lockp.write_text("999999 2026-12-03T00:00:00+08:00", encoding="utf-8")
+    out = run("advance", "--to", "8", expect=1)
+    ok("E_LOCK" in out, "他进程持锁未报 E_LOCK")
+    lockp.unlink()
+
+    # 18. 残留锁接管：过期锁不阻塞；命令结束后锁释放
+    lockp.write_text("888888 stale", encoding="utf-8")
+    os.utime(lockp, (time.time() - 120, time.time() - 120))
+    out = run("advance", "--to", "8", expect=2)   # 阶段 6→8 属跳步被拒＝锁已放行
+    ok("只能逐阶段前进" in out, "过期锁未被接管")
+    ok(not lockp.exists(), "锁未在命令结束后释放")
+
+    # 19. envcheck：JSON 输出 + 报告落盘
+    r = subprocess.run([sys.executable, str(HERE / "envcheck.py"), "--root", str(ROOT), "--json"],
+                       capture_output=True, text=True)
+    rep = json.loads(r.stdout)
+    ok(r.returncode == 0 and rep.get("skillVersion") == "4.1.1", "envcheck 未报技能版本 4.1.1")
+    ok((ROOT / ".state" / "env-report.json").exists(), "envcheck 未落盘报告")
+
     # 14. 状态文件损坏
     STATE.write_text("{坏 json", encoding="utf-8")
     out = run("status", expect=1)
@@ -147,7 +176,7 @@ def main():
         for f in fails:
             print("  -", f.replace("\n", "\n    "))
         sys.exit(1)
-    print("✅ 全部 15 组断言通过")
+    print("✅ 全部 19 组断言通过")
 
 
 if __name__ == "__main__":
