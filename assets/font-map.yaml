@@ -1,0 +1,42 @@
+# font-map.yaml —— 字体映射（v4.0.3）
+# 原则：docx 内只写中文通用名（宋体/黑体/仿宋/楷体），渲染/出片按此表映射。
+# 标注：【✅已实测】有实测数据；【待实测】未验证，用前先核。
+
+# 通用名（文档内写法）
+generic: [宋体, 黑体, 仿宋, 楷体]
+
+windows:
+  # Win WPS / Word / LibreOffice 均走系统字体目录（C:\Windows\Fonts）
+  wps:
+    宋体: SimSun          # simsun.ttc【✅已实测：踩坑库条目】
+    黑体: SimHei          # simhei.ttf
+    仿宋: FangSong        # simfang.ttf
+    楷体: KaiTi           # simkai.ttf
+  word:
+    宋体: SimSun
+    黑体: SimHei
+    仿宋: FangSong
+    楷体: KaiTi
+  libreoffice:
+    宋体: SimSun
+    黑体: SimHei
+    仿宋: FangSong
+    楷体: KaiTi
+
+darwin:
+  # macOS 系统无 SimSun/SimHei；出片 PDF 时必须映射，否则替换字体导致版式漂移
+  wps:
+    宋体: Songti SC       # /System/Library/Fonts/Supplemental/Songti.ttc【待实测：mac WPS 实际替换行为】
+    黑体: Heiti SC        # STHeiti Medium/Light.ttc
+    仿宋: Songti SC       # mac 无仿宋，退宋体【待实测】
+    楷体: Songti SC       # mac 默认未装 Kaiti.ttc（实测 2026-12-03），出片前须装字体或退宋体
+  word:
+    宋体: Songti SC
+    黑体: Heiti SC
+    仿宋: Songti SC
+    楷体: Songti SC       # 同上，未装 Kaiti 时退宋体
+  libreoffice:
+    宋体: Songti SC
+    黑体: Heiti SC
+    仿宋: Songti SC
+    楷体: Songti SC

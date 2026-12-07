@@ -1,0 +1,88 @@
+# layout-profile.default.yaml —— 默认排版参数（v4.0.2）
+# 来源：某政府采购项目实测确认的《排版规范 v2》+《多级样式规范 v2》（已脱敏收编）。
+# 原则：模型零裁量——渲染器只读本文件；项目有差异时复制到项目根改参数，不改渲染器代码。
+# 与 project-profile.yaml 的 layout 段为同一套键名，本文件是技能级默认值。
+
+page:
+  paper: A4                      # 210×297mm
+  margin_cm: {top: 3.7, bottom: 3.5, left: 2.8, right: 2.6}   # 天头37 下35 订口28 右26
+  content_width_cm: 15.6         # 版心宽＝表宽上限
+  binding: 0                     # 装订线（留白已含在订口内）
+
+body:
+  font: 宋体
+  western_font: Times New Roman
+  size_pt: 12                    # 小四
+  line_spacing: 1.5
+  align: justify
+  first_line_indent_cm: 0.85     # 2 字符
+  space_before_pt: 0
+  space_after_pt: 0
+
+title:                           # 文件主标题（第一个居中/大字号段）
+  font: 黑体
+  size_pt: 16
+  bold: true
+  align: center
+  line_spacing: 1.2
+  space_after_pt: 18             # 双行标题之间 2pt
+
+cover:
+  font: 黑体
+  size_pt: 36                    # 封面主标题
+  skip_empty_removal: true       # 封面允许空段落
+
+headings:                        # 多级样式规范 v2（方案类文件，1/1.1/1.1.1 手写编号）
+  separator: "　"                # 编号与文字之间全角空格
+  levels:
+    L1: {font: 黑体, size_pt: 16, bold: true,  align: left, indent_cm: 0, before_pt: 18, after_pt: 12}
+    L2: {font: 黑体, size_pt: 14, bold: true,  align: left, indent_cm: 0, before_pt: 12, after_pt: 6}
+    L3: {font: 宋体, size_pt: 12, bold: true,  align: left, indent_cm: 0, before_pt: 6,  after_pt: 0}
+    L4: {font: 宋体, size_pt: 12, bold: false, align: left, indent_cm: 0, before_pt: 3,  after_pt: 0}
+    L5: {font: 宋体, size_pt: 12, bold: false, align: left, indent_cm: 0, before_pt: 0,  after_pt: 0}
+  keep_with_next: true
+  number_patterns:               # 原编号样式 → 层级（匹配即重排）
+    L1: "^[一二三四五六七八九十]+、"
+    L2: "^（[一二三四五六七八九十]+）"
+    L3: "^\\d+\\."
+    L4: "^（\\d+）"
+  number_files_keywords: [方案, 实施, 服务, 建议]   # 只对方案类重排编号；表单/承诺类沿用模板编号
+
+table:
+  font: 宋体
+  size_pt: 9
+  line_spacing: 1.0
+  header_bold: true
+  header_align: center
+  header_shading: "D9E2F3"
+  header_repeat: true            # 跨页表头重复 tblHeader
+  max_width_cm: 15.6
+
+image:
+  max_width_cm: 14.6
+  caption: {font: 宋体, size_pt: 9, align: center}
+
+signoff:                         # 落款（规范 v2：右对齐顶格）
+  font: 宋体
+  size_pt: 12
+  bold: true
+  align: right
+  right_indent_cm: 0             # 顶格
+  sign_item_right_indent_cm: 1.69  # 签字/签章项右缩 4 字符
+  space_before_pt: 24
+  space_after_pt: 0
+  line_spacing: 1.5
+  clear_highlight: true          # 清高亮
+  fix_double_date: true          # 「日期：日期：」归一
+  order: [名称在上, 日期在下, 不空行]
+
+page_number:                     # 页脚 — X —（由出片口径脚本回填，见铁律 8）
+  font: 宋体
+  size_pt: 9
+  format: "— {n} —"
+  position: center
+
+rules:                           # 与踩坑库对应的开关
+  remove_empty_paragraphs: true  # 封面除外
+  remove_empty_graphics: true    # graphicData 无 blip 占位图
+  fix_trpr_order: true           # w:trPr 子元素顺序（#3）

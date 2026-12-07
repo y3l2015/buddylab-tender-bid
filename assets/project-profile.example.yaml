@@ -24,6 +24,9 @@ bidder:                               # ⚠️ 敏感数据只存项目目录，
   bank_account: 账号
   scale: 微型                          # 企业规模（影响价格扣除声明）
 
+model:                                # 运行模式（三层，见 SKILL.md 2.5；未指定时以 envcheck 建议为准）
+  mode: B                             # A=自由裁量（Claude/GPT-5 级）｜ B=脚本优先（默认，排版零裁量）｜ C=纯填报（flash/lite 级，版式冻结）
+
 documents:
   tender_source: 正本 docx 路径        # 必须正本，非 PDF 提取稿
   templates_dir: 附件模板目录
@@ -44,6 +47,7 @@ submission:                           # v2.7：提交模式，阶段 2 由用户
   # ⛔ 模式回签后框架一次成型；禁止先整本生成再拆分、或先分份再合并
 
 layout:                               # 排版参数（跨项目会变，必须可配）
+  profile: default                     # ⭐ 排版口径选择（阶段 2 回签）：default=国标版心（assets/layout-profile.default.yaml，五级阿拉伯编号）；common=常规版心（assets/layout-profile.common.yaml，七级编号、封面/目录/评分索引表/页眉规格）。选定后 docx_render 用 --profile 对应文件
   paper: A4                           # ⚠️ python-docx 默认 Letter，必须显式设
   margin_cm: {top: 2.54, bottom: 2.54, left: 3.17, right: 3.17}
   page_width_twips: 11906             # A4

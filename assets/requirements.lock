@@ -1,0 +1,7 @@
+# T1/T2 依赖锁定（v4.0.2）
+# 依赖版本 = 输出格式的一部分：不同版本产出的 OOXML/解析行为不同，
+# golden 对比与跨平台一致性依赖版本锁定。升版须过 eval 后同步改这里与 MANIFEST。
+# 安装：python3 tools/bootstrap.py --root <项目根>
+python-docx==1.2.0
+pymupdf==2.2
+pyyaml==6.0.2

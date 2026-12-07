@@ -15,16 +15,16 @@
 
 ```bash
 # 扫：先看清楚有什么，不改
-python tools/docx_ops.py --root . scan --pattern "2026 年 11 月 17 日"
+python scripts/docx_ops.py --root . scan --pattern "2026 年 11 月 17 日"
 
 # 改日期：默认 dry-run，只报告不写盘
-python tools/docx_ops.py --root . date --old 2026-11-17 --new 2026-12-15
+python scripts/docx_ops.py --root . date --old 2026-11-17 --new 2026-12-15
 
 # 确认无误再执行
-python tools/docx_ops.py --root . date --old 2026-11-17 --new 2026-12-15 --apply
+python scripts/docx_ops.py --root . date --old 2026-11-17 --new 2026-12-15 --apply
 
 # 任意文本替换（同样默认 dry-run）
-python tools/docx_ops.py --root . replace --old "某型号" --new "新型号" --apply
+python scripts/docx_ops.py --root . replace --old "某型号" --new "新型号" --apply
 ```
 
 `date` 会自动覆盖日期的四种写法，并**保持原写法**：
